@@ -13,7 +13,7 @@ from datetime import date
 from pathlib import Path
 
 from context import ContextBook
-from recommender import FeatureCatalog, PeerStats, Recommender
+from recommender import DATA_MONTH, FeatureCatalog, PeerStats, Recommender
 from sanitiser import AccountSanitiser
 from workbook import CallLog, WorkbookWriter
 
@@ -288,11 +288,11 @@ class Account:
         if self.mrr > self.sub_jul * 1.1 > 0:
             parts.append(f"spend grew from ${self.sub_jul:,.0f} to ${self.mrr:,.0f}, so there is appetite to buy more")
         if self.m_stores:
-            parts.append(f"{self.orders:,} orders and ${self.gmv:,.0f} in sales through Manifest in Sep")
+            parts.append(f"{self.orders:,} orders and ${self.gmv:,.0f} in sales through Manifest in {DATA_MONTH}")
         if self.b_stores:
-            parts.append(f"{self.messages:,.0f} BIK messages sent in Sep")
+            parts.append(f"{self.messages:,.0f} BIK messages sent in {DATA_MONTH}")
         if not self.matched:
-            parts.append("not found in the Manifest or BIK dashboards for Sep, so feature gaps are unknown")
+            parts.append(f"not found in the Manifest or BIK dashboards for {DATA_MONTH}, so feature gaps are unknown")
         if news:
             parts.append(news.split(" (")[0].rstrip("."))
         return "; ".join(parts) + "."
@@ -442,7 +442,7 @@ if __name__ == "__main__":
 
     chosen = CsmResolver.resolve(args.csm)
     context_files = [str(f) for pat in args.context.split(",") for f in sorted(Path().glob(pat))]
-    sanitiser = AccountSanitiser(args.companies, args.deals, args.exclusions)
+    sanitiser = AccountSanitiser(args.companies, args.deals, args.exclusions, date.fromisoformat(args.as_of))
     sl = Shortlister(args.sheet, OutreachLog(args.outreach), ManifestIndex(args.manifest.split(",")),
                      BikIndex(args.bik.split(",")), ContextBook(context_files, args.risk_overrides), sanitiser,
                      json.load(open(args.closed_won)) if Path(args.closed_won).exists() else {})

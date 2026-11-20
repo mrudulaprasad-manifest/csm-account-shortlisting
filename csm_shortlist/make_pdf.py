@@ -7,6 +7,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
+from recommender import DATA_MONTH_LONG
 from workbook import BAND_FILLS, COLUMNS, SECTION_FILLS
 
 CSM_SHEETS = ("Luv", "Nishant", "Rahul", "Prial")
@@ -82,7 +83,7 @@ th{background:#1F2937;color:#fff}"""
     def html(self):
         out = [f"<html><head><meta charset='utf-8'><style>{self.CSS}</style></head><body>",
                f"<h1>CSM account health, {html.escape(self.week)}</h1>",
-               "<div class='sub'>Usage is September 2026 from the Manifest and BIK dashboards. "
+               f"<div class='sub'>Usage is {DATA_MONTH_LONG} from the Manifest and BIK dashboards. "
                "Definitions are in the Notes section at the end.</div>"]
         for i, name in enumerate(CSM_SHEETS):
             rows = list(self.wb[name].iter_rows(min_row=3, values_only=True))

@@ -8,6 +8,8 @@ from datetime import date, datetime
 from pathlib import Path
 
 from openpyxl import Workbook
+
+from recommender import DATA_MONTH_LONG
 from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
@@ -88,7 +90,7 @@ def parse_date(value):
 
 
 class StoreMetrics:
-    """Sep dashboard numbers for one account, summed over its BIK and Manifest stores."""
+    """Monthly dashboard numbers for one account, summed over its BIK and Manifest stores."""
 
     def __init__(self, account):
         self.m_stores = account.m_stores
@@ -314,7 +316,7 @@ class WorkbookWriter:
         ws.title = "Summary"
         ws["A1"] = f"CSM account health - {self.week}"
         ws["A1"].font = Font(bold=True, size=16)
-        ws["A2"] = f"As of {self.as_of:%d %b %Y}. Usage is September 2026 from the Manifest and BIK GSM dashboards."
+        ws["A2"] = f"As of {self.as_of:%d %b %Y}. Usage is {DATA_MONTH_LONG} from the Manifest and BIK GSM dashboards."
         header = ["CSM", "On this week's list", "Removed: churned / not a customer / already in upsell",
                   "Skipped: already touched this month", "Retention first"]
         rows = []
@@ -333,15 +335,15 @@ class WorkbookWriter:
                              "Lead, the Service deal is in Churned or Churn Notice, or the Service deal is already in an upsell stage "
                              "(Accounts for this week to Escalated)."),
             ("Critical features - Manifest", "AI Agents, AI Product Assistant, Abandoned Checkout Recovery Nudge, Add to Cart Popup Nudge, "
-                                              "Lead Generation, Integrations. 'Live' means sessions, agents, leads or integrations in September."),
+                                              f"Lead Generation, Integrations. 'Live' means sessions, agents, leads or integrations in {DATA_MONTH_LONG}."),
             ("Critical features - BIK", "WhatsApp Campaigns, WhatsApp Journeys, BIK AI Agent, Lead/Offer Widgets, CRM / Helpdesk Inbox, "
-                                        "Email Campaigns/Journeys. 'Live' means any activity in September."),
-            ("Revenue contribution %", "Share of the store's total revenue attributed to the product in September. Brands with several "
+                                        f"Email Campaigns/Journeys. 'Live' means any activity in {DATA_MONTH_LONG}."),
+            ("Revenue contribution %", f"Share of the store's total revenue attributed to the product in {DATA_MONTH_LONG}. Brands with several "
                                        "stores show the biggest store."),
-            ("Conversations (Manifest)", "Sessions in which a shopper chatted with the Manifest assistant, September."),
-            ("AI conversations (BIK)", "BIK AI sessions in September."),
+            ("Conversations (Manifest)", f"Sessions in which a shopper chatted with the Manifest assistant, {DATA_MONTH_LONG}."),
+            ("AI conversations (BIK)", f"BIK AI sessions in {DATA_MONTH_LONG}."),
             ("Support tickets closed (BIK)", "Helpdesk tickets closed in September (the dashboard does not carry tickets opened)."),
-            ("Widgets / channels (BIK)", "Active widgets; channels with messages sent in September (WhatsApp, Email, SMS, RCS, Web push, "
+            ("Widgets / channels (BIK)", f"Active widgets; channels with messages sent in {DATA_MONTH_LONG} (WhatsApp, Email, SMS, RCS, Web push, "
                                          "Instagram)."),
             ("Last chat", "Newest customer call in Fireflies and its summary. Last HubSpot touch is the last logged activity of any kind."),
             ("Issues raised", "Problems the customer raised on calls plus risk signals from billing and support emails."),
