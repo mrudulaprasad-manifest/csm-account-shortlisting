@@ -1,7 +1,9 @@
 """Weekly CSM upsell shortlist.
 
-Candidates come from the CSM sheet (CSM, MRR and bucket only). Accounts the owning CSM already
-contacted this month in HubSpot are dropped. Feature gaps come from the Manifest and BIK GSM
+Candidates come from HubSpot Service BIK / Service Manifest deals (owner = CSM) plus the CSM sheet.
+MRR comes from the HubSpot deal amount; the sheet fills in when HubSpot has no amount. Accounts the
+owning CSM already contacted this month in HubSpot, or that already sit in a CSM motion stage
+(Outreach Sent, Solution pitched, ...), are dropped; churned or churn-notice accounts go to retention. Feature gaps come from the Manifest and BIK GSM
 dashboards, so BIK-only, Manifest-only and BIK+Manifest accounts are all scored.
 """
 import csv
@@ -12,7 +14,8 @@ import sys
 from pathlib import Path
 
 from context import ContextBook
-from recommender import FeatureCatalog, PeerStats, Recommender
+from hubspot import HubSpotDeals
+from recommender import MONTH, FeatureCatalog, PeerStats, Recommender
 
 CSMS = ("Luv Jain", "Nishant Kurivella", "Rahul Singh", "Prial Gupta")
 BUCKET_WEIGHT = {"Enterprise + Key accounts": 1.0, "MM": 0.7, "SMB": 0.4}
@@ -167,16 +170,30 @@ class BikIndex(DashboardIndex):
 
 
 class Account:
-    def __init__(self, row, m_stores, b_stores, recommender, context=None):
+    def __init__(self, row, m_stores, b_stores, recommender, context=None, deals=None):
         self.recommender = recommender
         self.context = context
+        self.deals = deals
         self.brand = row["Brand name"].strip()
-        self.csm = row["CSM"].strip()
-        self.sub_jul = float(row["Subscription July"] or 0)
-        self.mrr = float(row["Subscription August"] or 0)
-        self.bucket = row["Revenue Bucket (Based on MRR)"].strip()
+        sheet_jul = float(row.get("Subscription July") or 0)
+        sheet_aug = float(row.get("Subscription August") or 0)
+        hs_mrr = deals.mrr if deals else 0.0
+        hs_owner = deals.owner if deals else ""
+        self.csm = hs_owner if hs_owner in CSMS else row["CSM"].strip()
+        if hs_mrr > 0:
+            self.mrr, self.mrr_source, self.prev_mrr, self.prev_label = hs_mrr, "HubSpot", sheet_aug, "August sheet"
+        else:
+            self.mrr, self.mrr_source, self.prev_mrr, self.prev_label = sheet_aug, "CSM sheet", sheet_jul, "July"
+            if deals and deals.skipped_amounts:
+                self.mrr_source = "CSM sheet; HubSpot amount skipped as INR-sized or a group deal"
+        self.sub_jul = self.prev_mrr
+        self.bucket = (row.get("Revenue Bucket (Based on MRR)") or "").strip() or self._bucket_for(self.mrr)
         self.m_stores = m_stores
         self.b_stores = b_stores
+
+    @staticmethod
+    def _bucket_for(mrr):
+        return "Enterprise + Key accounts" if mrr >= 500 else "MM" if mrr >= 200 else "SMB"
 
     @property
     def matched(self):
@@ -278,23 +295,24 @@ class Account:
             if self.picks() else f"{self.mix}: every measurable feature is live. Discuss plan upgrade and new channels."
 
     def reasoning(self, news=""):
-        parts = [f"{BUCKET_LABEL.get(self.bucket, self.bucket)} paying ${self.mrr:,.0f}/mo"]
+        parts = [f"{BUCKET_LABEL.get(self.bucket, self.bucket)} paying ${self.mrr:,.0f}/mo ({self.mrr_source})"]
         if self.mrr > self.sub_jul * 1.1 > 0:
-            parts.append(f"spend grew from ${self.sub_jul:,.0f} to ${self.mrr:,.0f}, so there is appetite to buy more")
+            parts.append(f"spend grew from ${self.sub_jul:,.0f} ({self.prev_label}) to ${self.mrr:,.0f}, so there is appetite to buy more")
         if self.m_stores:
-            parts.append(f"{self.orders:,} orders and ${self.gmv:,.0f} in sales through Manifest in Sep")
+            parts.append(f"{self.orders:,} orders and ${self.gmv:,.0f} in sales through Manifest in {MONTH['label']}")
         if self.b_stores:
-            parts.append(f"{self.messages:,.0f} BIK messages sent in Sep")
+            parts.append(f"{self.messages:,.0f} BIK messages sent in {MONTH['label']}")
         if not self.matched:
-            parts.append("not found in the Manifest or BIK dashboards for Sep, so feature gaps are unknown")
+            parts.append(f"not found in the Manifest or BIK dashboards for {MONTH['label']}, so feature gaps are unknown")
         if news:
             parts.append(news.split(" (")[0].rstrip("."))
         return "; ".join(parts) + "."
 
 
 class Shortlister:
-    def __init__(self, sheet, outreach, manifest, bik, contexts=None):
+    def __init__(self, sheet, outreach, manifest, bik, contexts=None, deals=None):
         self.rows = list(csv.DictReader(open(sheet)))
+        self.deals = deals or HubSpotDeals()
         self.outreach = outreach
         self.manifest = manifest
         self.bik = bik
@@ -307,20 +325,30 @@ class Shortlister:
         for r in self.rows:
             if r["CSM"].strip() not in CSMS:
                 continue
-            k = (r["CSM"].strip(), norm(r["Brand name"]))
+            k = norm(r["Brand name"])
             if k not in best or float(r["Subscription August"] or 0) > float(best[k]["Subscription August"] or 0):
                 best[k] = r
-        return [Account(r, self.manifest.match(r["Brand name"]), self.bik.match(r["Brand name"]), self.recommender,
-                        self.contexts.get(r["Brand name"].strip()))
-                for r in best.values() if float(r["Subscription August"] or 0) > 0]
+        seen = {id(self.deals.find(r["Brand name"])) for r in best.values()}
+        for c in self.deals.companies.values():
+            if id(c) not in seen and c.owner in CSMS and not c.all_churned and c.mrr > 0:
+                best[norm(c.name)] = {"Brand name": c.name, "CSM": c.owner}
+        out = []
+        for r in best.values():
+            a = Account(r, self.manifest.match(r["Brand name"]), self.bik.match(r["Brand name"]), self.recommender,
+                        self.contexts.get(r["Brand name"].strip()), self.deals.find(r["Brand name"]))
+            if a.mrr > 0 and a.csm in CSMS:
+                out.append(a)
+        return out
 
     def run(self, per_csm=10):
         eligible, skipped, self.flagged = [], [], []
         for a in self.accounts():
-            if a.context and a.context.churning:
+            if (a.context and a.context.churning) or (a.deals and a.deals.all_churned):
                 self.flagged.append(a)
                 continue
             hit = self.outreach.hit(a.brand, a.csm)
+            if not hit and a.deals and a.deals.motion:
+                hit = {"by": "HubSpot deal", "channel": a.deals.motion}
             (skipped if hit else eligible).append((a, hit))
         top = {}
         for csm in CSMS:
@@ -341,8 +369,8 @@ class ReportWriter:
         self._write_markdown(top, news)
 
     def _write_csv(self, top, news):
-        header = ["csm", "rank", "account", "bucket", "score", "mrr_aug", "product_mix",
-                  "manifest_modules_used_of_17", "bik_modules_used_of_11", "manifest_orders_sep26", "play", "reasoning"]
+        header = ["csm", "rank", "account", "bucket", "score", "mrr", "mrr_source", "product_mix",
+                  "manifest_modules_used_of_17", "bik_modules_used_of_11", "manifest_orders_month", "play", "reasoning"]
         for n in range(1, 4):
             header += [f"rec{n}_feature", f"rec{n}_pitch", f"rec{n}_evidence", f"rec{n}_peers", f"rec{n}_heard", f"rec{n}_ask"]
         header += ["also_consider", "heard_pains", "open_items", "risk_flags", "last_call", "news"]
@@ -351,7 +379,7 @@ class ReportWriter:
             w.writerow(header)
             for csm, accts in top.items():
                 for i, a in enumerate(accts, 1):
-                    row = [csm, i, a.brand, a.bucket, a.score(), a.mrr, a.mix,
+                    row = [csm, i, a.brand, a.bucket, a.score(), round(a.mrr, 2), a.mrr_source, a.mix,
                            len(a.used_m()) if a.m_stores else "n/a", len(a.used_b()) if a.b_stores else "n/a",
                            a.orders or "", a.play(), a.reasoning(news.get(a.brand, ""))]
                     picks = a.picks()
@@ -371,14 +399,16 @@ class ReportWriter:
     def _write_excluded(self, skipped, flagged):
         with open(self.outdir / "excluded_outreach_mtd.csv", "w", newline="") as fh:
             w = csv.writer(fh)
-            w.writerow(["csm", "account", "mrr_aug", "touched_by", "channel"])
+            w.writerow(["csm", "account", "mrr", "touched_by", "channel"])
             for a, h in sorted(skipped, key=lambda x: (x[0].csm, -x[0].mrr)):
                 w.writerow([a.csm, a.brand, a.mrr, h["by"], h["channel"]])
         with open(self.outdir / "retention_first.csv", "w", newline="") as fh:
             w = csv.writer(fh)
-            w.writerow(["csm", "account", "mrr_aug", "risk_flags", "last_meeting"])
+            w.writerow(["csm", "account", "mrr", "risk_flags", "last_meeting", "hubspot_stage"])
             for a in sorted(flagged, key=lambda x: (x.csm, -x.mrr)):
-                w.writerow([a.csm, a.brand, a.mrr, "; ".join(a.context.risk_flags), a.context.last_meeting])
+                ctx = a.context
+                w.writerow([a.csm, a.brand, a.mrr, "; ".join(ctx.risk_flags) if ctx else "",
+                            ctx.last_meeting if ctx else "", a.deals.motion if a.deals else ""])
 
     def _write_markdown(self, top, news):
         lines = [f"# CSM upsell shortlist, {self.week}", ""]
@@ -451,15 +481,19 @@ if __name__ == "__main__":
     ap.add_argument("--news", default="data/news.json")
     ap.add_argument("--context", default="data/context_*.json", help="comma-separated call-context files or glob")
     ap.add_argument("--risk-overrides", default="data/risk_overrides.json")
+    ap.add_argument("--hubspot-deals", default=None, help="TSV of Service BIK/Manifest deals from HubSpot")
+    ap.add_argument("--month-label", default="Sep", help="short name of the dashboard month, e.g. Oct")
     ap.add_argument("--week", default="2026-W43")
     ap.add_argument("--out", default=None)
     ap.add_argument("--per-csm", type=int, default=10)
     args = ap.parse_args()
 
+    MONTH["label"] = args.month_label
     chosen = CsmResolver.resolve(args.csm)
     context_files = [str(f) for pat in args.context.split(",") for f in sorted(Path().glob(pat))]
     sl = Shortlister(args.sheet, OutreachLog(args.outreach), ManifestIndex(args.manifest.split(",")),
-                     BikIndex(args.bik.split(",")), ContextBook(context_files, args.risk_overrides))
+                     BikIndex(args.bik.split(",")), ContextBook(context_files, args.risk_overrides),
+                     HubSpotDeals(args.hubspot_deals))
     news = json.load(open(args.news)) if Path(args.news).exists() else {}
     top, skipped, n = sl.run(args.per_csm)
     top = {c: v for c, v in top.items() if c in chosen}
